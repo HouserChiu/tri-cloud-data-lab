@@ -1,0 +1,70 @@
+# Tri-Cloud Data Lab — Electricity Meter Pipeline
+
+One mini electricity-meter pipeline, rebuilt on Azure, AWS and GCP in one week
+(2026-12-28, free credits only). Same source data, same medallion layers
+(bronze → silver → gold), three different stacks. Built as hands-on lab
+practice to bridge a self-built HDFS/Spark/Flink background to managed cloud
+data services. This is lab work, not production experience.
+
+## Source data
+
+`electricity_sample.csv`: 100 meters × 7 days hourly readings,
+16,804 rows, with planted duplicates, nulls, a negative and an outlier.
+Columns: `meter_id`, `reading_time`, `kwh`.
+
+Cleaning rule that matters: **filter invalid rows first, then deduplicate**
+on `(meter_id, reading_time)`. Dedup-first with arbitrary keep loses a valid
+row when an invalid row shares the key (observed: 16,799 vs correct 16,800).
+
+## Architecture per cloud
+
+| Layer | Azure | AWS | GCP |
+|---|---|---|---|
+| Bronze storage | ADLS Gen2 `stdatalabhao2026/bronze` | S3 `hao-data-lab-2026/bronze` | GCS `hao-data-lab-2026/bronze` |
+| Ingest / ETL | Data Factory copy CSV→Parquet | Glue crawler + ETL job | BigQuery load + EXPORT Parquet |
+| Silver | Parquet in ADLS | Parquet in S3 | Parquet in GCS |
+| Transform | Databricks (serverless) PySpark | Glue Spark job | BigQuery SQL |
+| Gold table | Delta on ADLS | Delta on S3 | BigQuery native table |
+| Query | Synapse serverless OPENROWSET | Athena (Delta external table) | BigQuery |
+| Streaming | Event Hubs → SDK receive → Delta | Kinesis unavailable on Free plan (skipped) | Pub/Sub → BigQuery subscription |
+| Governance | Unity Catalog | Lake Formation + Glue catalog | Dataplex + BigQuery labels |
+
+## Verified results (identical logic, three clouds)
+
+- Clean gold rows: 16,800 (Azure dedup-first variant: 16,799, explained above)
+- After MERGE upsert demo (1 update + 1 insert): 16,801 / Azure 16,800
+- Monthly total: 23,673.916 kWh (AWS/GCP), 23,672.621 kWh (Azure)
+- Top meter: M0084, 396.312 kWh — same on all three
+- Streaming demo: 100 events, sum 150.5 kWh (Azure + GCP)
+
+## Lessons learned the hard way
+
+1. **Deletion vectors vs Synapse**: Databricks writes Delta with deletion
+   vectors by default; Synapse serverless cannot read them. Fix:
+   `delta.enableDeletionVectors=false`, `REORG TABLE ... APPLY (PURGE)`,
+   `ALTER TABLE DROP FEATURE deletionVectors`.
+2. **Timezone shifts daily aggregates**: Glue/Athena timestamp handling
+   shifted day boundaries ~8h; monthly total still matched. Totals matching
+   does not prove grouping is right.
+3. **Serverless streaming limits**: Databricks serverless/shared compute
+   rejects the Event Hubs Structured Streaming source; SDK bounded receive
+   + batch Delta write is the fallback. Real streaming needs single-user
+   or classic compute.
+4. **IAM is the pipeline**: every cloud blocked a write/read until a scoped
+   role was granted (managed identity / IAM role / service agent). No
+   storage keys anywhere.
+5. **Free-plan service gates**: AWS Free plan excludes Kinesis/Firehose
+   entirely; Lake Formation is included. Check service eligibility before
+   designing around a service.
+6. **Schema inference differs**: ADF inferred all-String; Glue and BigQuery
+   inferred timestamp/numeric. Explicit schemas beat inference.
+7. **Unity Catalog catalog creation** needs a managed location on an
+   external location when Default Storage is enabled.
+
+## Cost control
+
+- Budgets/alerts on all three clouds before building anything.
+- Hourly-billed resources (Event Hubs, Pub/Sub, Dataplex) created, used and
+  deleted in the same session.
+- Azure free credit ~30 days, AWS Free plan 6 months (no charge unless
+  upgraded), GCP trial 90 days. See `CLEANUP.md`.
