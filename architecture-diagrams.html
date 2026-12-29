@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>三云数据平台架构图 — 对照 Apache 栈</title>
+<style>
+body{font-family:-apple-system,"PingFang SC",sans-serif;background:#0f1419;color:#e6e6e6;margin:24px;line-height:1.5}
+h1{font-size:22px} h2{font-size:18px;margin-top:36px}
+.sub{color:#9aa4b2;font-size:13px}
+.diagram{background:#171e26;border:1px solid #2a3542;border-radius:12px;padding:18px;margin:12px 0;overflow-x:auto}
+.lane{display:flex;align-items:stretch;gap:0;min-width:980px}
+.lane-label{writing-mode:vertical-rl;text-align:center;font-size:12px;color:#9aa4b2;padding:6px 2px;border-right:1px dashed #2a3542;margin-right:10px}
+.box{flex:1;border-radius:10px;padding:10px 12px;margin:4px 0;min-height:86px}
+.box b{font-size:14px;display:block}
+.box span{font-size:12px;color:#c8d0da;display:block;margin-top:4px}
+.box em{font-size:11px;color:#8fd3ff;font-style:normal;display:block;margin-top:6px}
+.arrow{align-self:center;font-size:20px;color:#5b6b7d;padding:0 6px}
+.src{background:#233044}.store{background:#1d3a2f}.etl{background:#3a2d1d}.compute{background:#33224a}.query{background:#1d3448}.gov{background:#40232e}.stream{background:#123a3a}
+.legend{font-size:12px;color:#9aa4b2;margin-top:8px}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13px}
+th,td{border:1px solid #2a3542;padding:8px;text-align:left;vertical-align:top}
+th{background:#171e26}
+.note{background:#171e26;border-left:3px solid #f0b429;padding:10px 14px;border-radius:6px;font-size:13px;margin:14px 0}
+</style></head><body>
+<h1>三云数据平台架构图（结合 2026-12-28 实搭）</h1>
+<p class="sub">同一条电量管线：16,804 行 CSV → bronze/silver/gold → 月总量 23,673.916 kWh（Azure 16,799 行差 1 行，去重顺序问题）。每张图上半是离线数仓，下半是实时数仓；蓝字 = 对应你熟悉的 Apache 组件。</p>
+
+<h2>① Azure</h2>
+<div class="diagram">
+<div class="lane"><div class="lane-label">离线</div>
+<div class="box src"><b>数据源</b><span>电表 CSV / 业务库</span><em>≈ 业务系统 + Sqoop 源头</em></div><div class="arrow">→</div>
+<div class="box etl"><b>Data Factory (ADF)</b><span>抽取、格式转换、管线调度；你用它把 CSV→Parquet</span><em>≈ Airflow + Sqoop/DataX</em></div><div class="arrow">→</div>
+<div class="box store"><b>ADLS Gen2</b><span>数据湖存储，bronze/silver/gold 三层容器</span><em>≈ HDFS</em></div><div class="arrow">→</div>
+<div class="box compute"><b>Databricks (PySpark)</b><span>清洗、去重、Delta MERGE upsert、时间旅行</span><em>≈ Spark on YARN + Hive 表格式升级版(Delta)</em></div><div class="arrow">→</div>
+<div class="box query"><b>Synapse Serverless</b><span>OPENROWSET 直接查湖上文件出报表，按扫描量付费</span><em>≈ Presto/Trino 查 Hive</em></div>
+</div>
+<div class="lane"><div class="lane-label">实时</div>
+<div class="box stream"><b>Event Hubs</b><span>事件流入口，1 分区灌了 100 条；Kafka 协议兼容</span><em>≈ Kafka</em></div><div class="arrow">→</div>
+<div class="box compute"><b>Databricks 消费</b><span>serverless 禁 Structured Streaming 源，改 SDK 有界接收+批写</span><em>≈ Flink（真流式需单用户集群）</em></div><div class="arrow">→</div>
+<div class="box store"><b>Delta gold/meter_streaming</b><span>流式落地表，100 行 sum=150.5</span><em>≈ Flink 写 Hive/Iceberg 实时表</em></div>
+</div>
+<div class="lane"><div class="lane-label">治理</div>
+<div class="box gov"><b>Unity Catalog</b><span>catalog.schema.table 三级命名、标签、注释、自动血缘</span><em>≈ Hive Metastore + Atlas/DataHub</em></div><div class="arrow">·</div>
+<div class="box gov"><b>Entra ID + RBAC / Managed Identity</b><span>无密钥访问，角色授权</span><em>≈ Kerberos + Ranger</em></div><div class="arrow">·</div>
+<div class="box gov"><b>Purview（未建，收费）</b><span>跨源治理目录、分类、血缘</span><em>≈ Atlas 企业版</em></div>
+</div>
+</div>
+
+<h2>② AWS</h2>
+<div class="diagram">
+<div class="lane"><div class="lane-label">离线</div>
+<div class="box src"><b>数据源</b><span>电表 CSV</span><em>≈ 业务源头</em></div><div class="arrow">→</div>
+<div class="box etl"><b>Glue Crawler + ETL Job</b><span>自动爬 schema 建表 + Spark ETL，CSV→Parquet</span><em>≈ Airflow + Spark + 自动建表</em></div><div class="arrow">→</div>
+<div class="box store"><b>S3</b><span>对象存储，bronze/silver/gold 前缀分层</span><em>≈ HDFS</em></div><div class="arrow">→</div>
+<div class="box compute"><b>Glue Spark Job</b><span>清洗去重、写 Delta 到 S3</span><em>≈ Spark on YARN（无集群要管）</em></div><div class="arrow">→</div>
+<div class="box query"><b>Athena</b><span>查 S3 上 Delta 外部表，按扫描量付费</span><em>≈ Presto/Trino</em></div>
+</div>
+<div class="lane"><div class="lane-label">实时</div>
+<div class="box stream"><b>Kinesis / MSK</b><span>⚠️ Free plan 无此服务，你决定不升级、跳过</span><em>≈ Kafka（MSK 就是托管 Kafka）</em></div><div class="arrow">→</div>
+<div class="box compute"><b>Managed Flink / Glue Streaming</b><span>未实搭；生产里对应 Flink 作业托管版</span><em>≈ Flink on YARN</em></div><div class="arrow">→</div>
+<div class="box store"><b>S3 Delta / Iceberg</b><span>实时表落地</span><em>≈ 实时数仓 ODS/DWD</em></div>
+</div>
+<div class="lane"><div class="lane-label">治理</div>
+<div class="box gov"><b>Glue Data Catalog</b><span>表元数据目录</span><em>≈ Hive Metastore</em></div><div class="arrow">·</div>
+<div class="box gov"><b>Lake Formation</b><span>注册 S3 位置、表级 SELECT 授权</span><em>≈ Ranger 细粒度权限</em></div><div class="arrow">·</div>
+<div class="box gov"><b>IAM Role</b><span>服务间无密钥授权</span><em>≈ Kerberos</em></div>
+</div>
+</div>
+
+<h2>③ GCP</h2>
+<div class="diagram">
+<div class="lane"><div class="lane-label">离线</div>
+<div class="box src"><b>数据源</b><span>电表 CSV</span><em>≈ 业务源头</em></div><div class="arrow">→</div>
+<div class="box etl"><b>BigQuery Load + EXPORT</b><span>直接装载、导出 Parquet；调度生产里用 Dataform/Composer</span><em>≈ Sqoop + Airflow(Composer)</em></div><div class="arrow">→</div>
+<div class="box store"><b>GCS</b><span>对象存储，bronze/silver 分层</span><em>≈ HDFS</em></div><div class="arrow">→</div>
+<div class="box compute"><b>BigQuery SQL</b><span>清洗聚合全用 SQL，无 Spark 集群；gold 是原生表</span><em>≈ Hive/Spark SQL（但无集群概念）</em></div><div class="arrow">→</div>
+<div class="box query"><b>BigQuery</b><span>计算存储一体，按扫描量付费</span><em>≈ Hive + Presto 合体</em></div>
+</div>
+<div class="lane"><div class="lane-label">实时</div>
+<div class="box stream"><b>Pub/Sub</b><span>消息队列，灌 100 条</span><em>≈ Kafka</em></div><div class="arrow">→</div>
+<div class="box compute"><b>BigQuery Subscription</b><span>零代码直写数仓表，不用写消费端</span><em>≈ Flink 写数仓（被托管集成替代）</em></div><div class="arrow">→</div>
+<div class="box store"><b>BigQuery meter_streaming</b><span>100 行 sum=150.5，与 Azure 一致</span><em>≈ 实时数仓表</em></div>
+</div>
+<div class="lane"><div class="lane-label">治理</div>
+<div class="box gov"><b>Dataplex</b><span>lake→zone→asset 组织数据资产（建完已删防计费）</span><em>≈ Atlas/DataHub</em></div><div class="arrow">·</div>
+<div class="box gov"><b>BigQuery Labels/描述</b><span>表级标签与列描述</span><em>≈ 数据字典</em></div><div class="arrow">·</div>
+<div class="box gov"><b>IAM + Service Agent</b><span>补写权限后订阅才通</span><em>≈ Kerberos + Ranger</em></div>
+</div>
+</div>
+
+<h2>工具对照总表（Apache → 三云）</h2>
+<table>
+<tr><th>层</th><th>你熟悉的 Apache 栈</th><th>Azure</th><th>AWS</th><th>GCP</th><th>功能一句话</th></tr>
+<tr><td>存储</td><td>HDFS</td><td>ADLS Gen2</td><td>S3</td><td>GCS</td><td>存原始/分层数据，存算分离的地基</td></tr>
+<tr><td>抽取调度</td><td>Airflow + Sqoop/DataX</td><td>Data Factory</td><td>Glue / Step Functions</td><td>Composer / Dataform</td><td>把数据搬进来、按时跑管线</td></tr>
+<tr><td>批计算</td><td>Spark on YARN</td><td>Databricks</td><td>Glue Spark / EMR</td><td>Dataproc / BigQuery</td><td>清洗、聚合、建模</td></tr>
+<tr><td>表格式</td><td>Hive 表</td><td>Delta Lake</td><td>Delta / Iceberg</td><td>BigQuery 原生 / Iceberg</td><td>ACID、upsert、时间旅行</td></tr>
+<tr><td>SQL 查询</td><td>Hive / Presto</td><td>Synapse</td><td>Athena / Redshift</td><td>BigQuery</td><td>报表与即席分析</td></tr>
+<tr><td>消息流</td><td>Kafka</td><td>Event Hubs</td><td>MSK / Kinesis</td><td>Pub/Sub</td><td>实时数据入口</td></tr>
+<tr><td>流计算</td><td>Flink</td><td>Databricks Streaming / Stream Analytics</td><td>Managed Flink</td><td>Dataflow</td><td>窗口聚合、实时加工</td></tr>
+<tr><td>元数据/治理</td><td>Hive Metastore + Atlas</td><td>Unity Catalog / Purview</td><td>Glue Catalog + Lake Formation</td><td>Dataplex</td><td>目录、血缘、权限、标签</td></tr>
+<tr><td>身份权限</td><td>Kerberos + Ranger</td><td>Entra ID + RBAC</td><td>IAM</td><td>IAM</td><td>谁能读哪张表</td></tr>
+</table>
+
+<div class="note"><b>离线 vs 实时，一句话：</b>离线数仓是「文件进湖 → 批处理分层 → SQL 出报表」，三云你都跑通了；实时数仓是「消息队列 → 流计算 → 实时表」，Azure/GCP 跑通、AWS 因 Free plan 无 Kinesis 跳过。三云和 Apache 的本质区别只有一条：<b>存算分离 + 托管</b>——HDFS/YARN 那层运维被云厂商吃掉了，你从管集群变成管权限（IAM）和账单（按扫描/DBU 计费）。</div>
+</body></html>
