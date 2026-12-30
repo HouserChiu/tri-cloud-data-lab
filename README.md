@@ -91,7 +91,10 @@ free-form text-to-SQL — controlled and auditable).
   https://tri-cloud-electricity-agent.8jtsnkvbf9515.workers.dev
 - Live tables: `load_gold()` switches to Athena/BigQuery/Synapse when the
   env vars in `docs/live-cloud-access.md` are set (read-only credentials,
-  step-by-step setup + cost guardrails there). Default stays local replay.
+  step-by-step setup + cost guardrails there). Verified live against all
+  three clouds on 2026-12-30. Default stays local replay.
+- Architecture diagram: section ④ in
+  [`architecture-diagrams.html`](architecture-diagrams.html).
 - Scope: lab data on free tiers, single agent loop (max 3 tool rounds),
   no LangGraph/multi-agent — unnecessary at this scale. Not production.
 

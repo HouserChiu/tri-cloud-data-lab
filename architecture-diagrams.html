@@ -101,4 +101,26 @@ th{background:#171e26}
 </table>
 
 <div class="note"><b>离线 vs 实时，一句话：</b>离线数仓是「文件进湖 → 批处理分层 → SQL 出报表」，三云你都跑通了；实时数仓是「消息队列 → 流计算 → 实时表」，Azure/GCP 跑通、AWS 因 Free plan 无 Kinesis 跳过。三云和 Apache 的本质区别只有一条：<b>存算分离 + 托管</b>——HDFS/YARN 那层运维被云厂商吃掉了，你从管集群变成管权限（IAM）和账单（按扫描/DBU 计费）。</div>
+<h2>④ Electricity Agent（问答层，2026-12-30 上线）</h2>
+<p class="sub">在三云 gold 之上加一层受控工具调用问答：模型只选工具，数字只来自工具结果，不做自由 text-to-SQL。网页版：https://tri-cloud-electricity-agent.8jtsnkvbf9515.workers.dev</p>
+<div class="diagram">
+<div class="lane" style="min-width:0"><div class="box src"><b>用户浏览器</b><span>选云卡片 AWS / GCP / Azure / Compare all + 聊天 UI，选哪个云就从哪个云取数</span></div></div>
+<div style="text-align:center;color:#5b6b7d;font-size:20px">↓ HTTPS</div>
+<div class="lane" style="min-width:0"><div class="box etl"><b>Cloudflare Worker · tri-cloud-electricity-agent</b><span>静态 UI + POST /api/electricity-agent，限流 20 次/分钟/IP</span><em>≈ 一个无服务器 API 网关 + 静态托管</em></div></div>
+<div style="text-align:center;color:#5b6b7d;font-size:20px">↓ AI Binding（无 API key）</div>
+<div class="lane" style="min-width:0"><div class="box compute"><b>Workers AI · GLM-4.7-Flash</b><span>工具调用循环 ≤3 轮；严格语言匹配（英文问英文答）；禁止工具外算术、禁止三云相加</span><em>≈ 托管 LLM 推理，不用自己部署模型</em></div></div>
+<div style="text-align:center;color:#5b6b7d;font-size:20px">↓ tools（受控工具，非自由 SQL）</div>
+<div class="lane" style="min-width:0">
+<div class="box query"><b>query_electricity</b><span>总量 / 每日+峰值日 / 最高电表，按所选云</span></div><div class="arrow">·</div>
+<div class="box query"><b>compare_clouds</b><span>三云对账 + Azure 差 1 行（1.295 kWh）解释</span></div><div class="arrow">·</div>
+<div class="box query"><b>explain_pipeline</b><span>bronze / silver / gold 分层讲解</span></div>
+</div>
+<div style="text-align:center;color:#5b6b7d;font-size:20px">↓ 只读查询 gold</div>
+<div class="lane" style="min-width:0">
+<div class="box store"><b>AWS · Athena + Glue</b><span>data_lab.gold_electricity_clean（ap-southeast-1），Lake Formation SELECT/DESCRIBE 授权</span><em>S3 Delta · 16,801 行 · 23,673.916 kWh</em></div><div class="arrow">·</div>
+<div class="box store"><b>GCP · BigQuery</b><span>data_lab.gold_electricity_clean，服务账号 dataViewer（仅该数据集）</span><em>16,801 行 · 23,673.916 kWh</em></div><div class="arrow">·</div>
+<div class="box store"><b>Azure · Synapse Serverless</b><span>dbo.gold_electricity 视图（Delta OPENROWSET），Entra 应用 SELECT</span><em>ADLS Delta · 16,800 行 · 23,672.621 kWh</em></div>
+</div>
+</div>
+<div class="note"><b>数据口径（诚实标注）：</b>网页版用嵌入的聚合值，与活表数字一致；Python 版（agent/electricity_agent.py）用三云只读凭证直连活表，2026-12-30 已实测跑通（AWS 补 Lake Formation 授权、Azure 补 BULK OPERATIONS 授权）。Lab 模拟电量数据，非生产系统。</div>
 </body></html>
