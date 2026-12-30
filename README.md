@@ -85,6 +85,13 @@ free-form text-to-SQL — controlled and auditable).
   Athena/BigQuery/Synapse to query the live tables with the same tools.
 - Run: `CF_ACCOUNT_ID=... CF_API_TOKEN=... python3 agent/electricity_agent.py --demo`
   (Workers AI token; `--tools-only "<question>"` works with no LLM).
+- Web demo: `agent/worker.js` deployed as its own Cloudflare Worker
+  (chat page + `POST /api/electricity-agent`, Workers AI binding, embedded
+  aggregates matching the verified totals, 20 req/min/IP rate limit):
+  https://tri-cloud-electricity-agent.8jtsnkvbf9515.workers.dev
+- Live tables: `load_gold()` switches to Athena/BigQuery/Synapse when the
+  env vars in `docs/live-cloud-access.md` are set (read-only credentials,
+  step-by-step setup + cost guardrails there). Default stays local replay.
 - Scope: lab data on free tiers, single agent loop (max 3 tool rounds),
   no LangGraph/multi-agent — unnecessary at this scale. Not production.
 

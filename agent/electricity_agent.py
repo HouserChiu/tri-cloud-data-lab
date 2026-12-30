@@ -40,7 +40,69 @@ def _valid(kwh):
     return kwh is not None and 0 <= kwh <= 100  # repo cleaning rule
 
 
+def _live_rows(cloud):
+    """Optional live gold rows {(meter,time):kwh} from the real cloud table.
+
+    Enabled per cloud by env vars (see docs/live-cloud-access.md); returns
+    None when not configured, so the local replay below stays the default.
+    Read-only credentials only; queries are plain SELECTs of the gold table.
+      AWS:   ATHENA_DATABASE, ATHENA_TABLE, ATHENA_OUTPUT (s3://...),
+             AWS_REGION + standard AWS credential chain (boto3)
+      GCP:   BIGQUERY_TABLE (project.dataset.table) + ADC (google-cloud-bigquery)
+      Azure: SYNAPSE_CONNECTION_STRING (ODBC, read-only login) +
+             SYNAPSE_GOLD_VIEW (pyodbc)
+    """
+    if cloud == "aws" and os.environ.get("ATHENA_TABLE"):
+        import boto3  # optional dependency, only when live mode is on
+        athena = boto3.client("athena", region_name=os.environ.get("AWS_REGION"))
+        q = (f"SELECT meter_id, reading_time, kwh FROM "
+             f"{os.environ.get('ATHENA_DATABASE','default')}."
+             f"{os.environ['ATHENA_TABLE']}")
+        run = athena.start_query_execution(
+            QueryString=q,
+            ResultConfiguration={"OutputLocation": os.environ["ATHENA_OUTPUT"]})
+        qid = run["QueryExecutionId"]
+        while True:
+            state = athena.get_query_execution(
+                QueryExecutionId=qid)["QueryExecution"]["Status"]["State"]
+            if state == "SUCCEEDED":
+                break
+            if state in ("FAILED", "CANCELLED"):
+                raise RuntimeError(f"Athena query {state}")
+        rows, token = {}, None
+        while True:
+            page = athena.get_query_results(QueryExecutionId=qid,
+                                            **({"NextToken": token} if token else {}))
+            for r in page["ResultSet"]["Rows"][1:]:  # skip header
+                m, ts, kwh = (c.get("VarCharValue") for c in r["Data"])
+                rows[(m, ts)] = float(kwh)
+            token = page.get("NextToken")
+            if not token:
+                return rows
+    if cloud == "gcp" and os.environ.get("BIGQUERY_TABLE"):
+        from google.cloud import bigquery  # optional dependency
+        client = bigquery.Client()
+        job = client.query(
+            f"SELECT meter_id, reading_time, kwh FROM "
+            f"`{os.environ['BIGQUERY_TABLE']}`")
+        return {(r.meter_id, str(r.reading_time)): float(r.kwh) for r in job}
+    if cloud == "azure" and os.environ.get("SYNAPSE_CONNECTION_STRING"):
+        import pyodbc  # optional dependency
+        view = os.environ.get("SYNAPSE_GOLD_VIEW", "dbo.gold_electricity")
+        with pyodbc.connect(os.environ["SYNAPSE_CONNECTION_STRING"]) as conn:
+            cur = conn.execute(f"SELECT meter_id, reading_time, kwh FROM {view}")
+            return {(m, str(ts)): float(kwh) for m, ts, kwh in cur}
+    return None
+
+
 def load_gold(cloud):
+    live = _live_rows(cloud)
+    if live is not None:
+        return live
+    return _replay_gold(cloud)
+
+
+def _replay_gold(cloud):
     """Replay one cloud's pipeline: bronze CSV -> gold rows {(meter,time):kwh}.
 
     AWS/GCP: filter invalid rows FIRST, then dedupe (correct order).
