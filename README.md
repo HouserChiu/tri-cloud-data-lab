@@ -68,3 +68,27 @@ row when an invalid row shares the key (observed: 16,799 vs correct 16,800).
   deleted in the same session.
 - Azure free credit ~30 days, AWS Free plan 6 months (no charge unless
   upgraded), GCP trial 90 days. See `CLEANUP.md`.
+
+## Electricity agent (`agent/electricity_agent.py`)
+
+Tool-calling Q&A agent over the gold layer: Workers AI GLM-4.7-Flash picks
+tools, numbers come only from tool results (predefined tools instead of
+free-form text-to-SQL — controlled and auditable).
+
+- Tools: `query_electricity(cloud, aggregation)` (total / daily+peak /
+  top meter), `compare_clouds()` (cross-cloud reconciliation incl. the
+  Azure 1-row / 1.295 kWh dedup-order difference), `explain_pipeline(layer)`.
+- Data source, honestly: gold tables live in free-tier lab accounts, so the
+  agent rebuilds each cloud's gold locally by replaying the committed
+  pipeline logic (per-cloud filter/dedup order + MERGE demo). Rebuilt totals
+  match the verified cloud results above exactly. Point `load_gold()` at
+  Athena/BigQuery/Synapse to query the live tables with the same tools.
+- Run: `CF_ACCOUNT_ID=... CF_API_TOKEN=... python3 agent/electricity_agent.py --demo`
+  (Workers AI token; `--tools-only "<question>"` works with no LLM).
+- Scope: lab data on free tiers, single agent loop (max 3 tool rounds),
+  no LangGraph/multi-agent — unnecessary at this scale. Not production.
+
+Interview points: controlled tool calling vs free text-to-SQL; hallucination
+control (numbers only from tools, no model arithmetic, never sum across
+clouds holding the same data); reconciliation as a first-class tool; the
+filter-before-dedup lesson surfaced by the agent itself.
