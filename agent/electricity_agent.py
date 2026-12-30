@@ -58,17 +58,27 @@ def _live_rows(cloud):
         q = (f"SELECT meter_id, reading_time, kwh FROM "
              f"{os.environ.get('ATHENA_DATABASE','default')}."
              f"{os.environ['ATHENA_TABLE']}")
-        run = athena.start_query_execution(
-            QueryString=q,
-            ResultConfiguration={"OutputLocation": os.environ["ATHENA_OUTPUT"]})
+        start_kwargs = {
+            "QueryString": q,
+            "ResultConfiguration": {"OutputLocation": os.environ["ATHENA_OUTPUT"]},
+        }
+        if os.environ.get("ATHENA_DATABASE"):
+            start_kwargs["QueryExecutionContext"] = {
+                "Database": os.environ["ATHENA_DATABASE"]}
+        run = athena.start_query_execution(**start_kwargs)
         qid = run["QueryExecutionId"]
         while True:
-            state = athena.get_query_execution(
-                QueryExecutionId=qid)["QueryExecution"]["Status"]["State"]
+            status = athena.get_query_execution(
+                QueryExecutionId=qid)["QueryExecution"]["Status"]
+            state = status["State"]
             if state == "SUCCEEDED":
                 break
             if state in ("FAILED", "CANCELLED"):
-                raise RuntimeError(f"Athena query {state}")
+                reason = status.get("StateChangeReason", "")
+                athena_error = status.get("AthenaError", {})
+                raise RuntimeError(
+                    f"Athena query {state} (id={qid}): {reason} "
+                    f"AthenaError={athena_error}")
         rows, token = {}, None
         while True:
             page = athena.get_query_results(QueryExecutionId=qid,
